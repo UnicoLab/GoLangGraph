@@ -17,8 +17,8 @@ require (
 	github.com/lib/pq v1.10.9 // indirect
 	github.com/pkoukk/tiktoken-go v0.1.8 // indirect
 	github.com/pkoukk/tiktoken-go-loader v0.0.2 // indirect
-	github.com/sashabaranov/go-openai v1.40.5 // indirect
-	github.com/sirupsen/logrus v1.9.3 // indirect
+	github.com/sashabaranov/go-openai v1.44.0 // indirect
+	github.com/sirupsen/logrus v1.10.2 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )

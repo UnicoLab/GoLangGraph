@@ -334,7 +334,11 @@ func TestOpenAI_CompleteIgnoresStreamFlag(t *testing.T) {
 	assert.Equal(t, "ok", resp.Choices[0].Message.Content)
 	assert.EqualValues(t, 1, api.requests.Load())
 
-	assert.NotContains(t, api.body(t), "stream", "Complete must not ask for a stream")
+	// go-openai v1.44+ serializes Stream: false explicitly (no omitempty),
+	// whereas earlier versions omitted the field; accept either, but never true.
+	if stream, ok := api.body(t)["stream"]; ok {
+		assert.Equal(t, false, stream, "Complete must not ask for a stream")
+	}
 }
 
 // Tools go out on the wire and tool calls come back parsed.
