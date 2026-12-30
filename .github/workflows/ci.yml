@@ -5,18 +5,115 @@ on:
     branches: [ main, develop ]
   pull_request:
     branches: [ main, develop ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   GO_VERSION: '1.27.4'
 
 jobs:
+  policy:
+    name: Workflow & Secret Policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+
+    - name: Cache policy tools
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/policy-tools
+        key: policy-tools-${{ runner.os }}-actionlint-1.7.12-zizmor-1.34.0-gitleaks-8.30.1
+
+    - name: Install checksum-verified policy tools
+      env:
+        ACTIONLINT_VERSION: '1.7.12'
+        ACTIONLINT_SHA256: '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8' # pragma: allowlist secret
+        ZIZMOR_VERSION: '1.34.0'
+        ZIZMOR_SHA256: '00033f081cb32597a3b65c1eb127d463fa2ea3a568ff3f0c0a0b7eeb4c0fed50' # pragma: allowlist secret
+        GITLEAKS_VERSION: '8.30.1'
+        GITLEAKS_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb' # pragma: allowlist secret
+      run: |
+        set -euo pipefail
+        BIN_DIR="$HOME/.cache/policy-tools/bin"
+        mkdir -p "$BIN_DIR"
+        TMP_DIR="$(mktemp -d)"
+        trap 'rm -rf "$TMP_DIR"' EXIT
+
+        if [ ! -x "$BIN_DIR/actionlint" ]; then
+          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL --retry 3 --retry-delay 2 -o "${TMP_DIR}/${archive}" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${archive}"
+          printf '%s  %s\n' "$ACTIONLINT_SHA256" "${TMP_DIR}/${archive}" | sha256sum -c -
+          tar -xzf "${TMP_DIR}/${archive}" -C "$TMP_DIR" actionlint
+          install -m 0755 "${TMP_DIR}/actionlint" "${BIN_DIR}/actionlint"
+        fi
+
+        if [ ! -x "$BIN_DIR/zizmor" ]; then
+          archive="zizmor-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL --retry 3 --retry-delay 2 -o "${TMP_DIR}/${archive}" \
+            "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/${archive}"
+          printf '%s  %s\n' "$ZIZMOR_SHA256" "${TMP_DIR}/${archive}" | sha256sum -c -
+          tar -xzf "${TMP_DIR}/${archive}" -C "$TMP_DIR" zizmor
+          install -m 0755 "${TMP_DIR}/zizmor" "${BIN_DIR}/zizmor"
+        fi
+
+        if [ ! -x "$BIN_DIR/gitleaks" ]; then
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --retry 3 --retry-delay 2 -o "${TMP_DIR}/${archive}" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          printf '%s  %s\n' "$GITLEAKS_SHA256" "${TMP_DIR}/${archive}" | sha256sum -c -
+          tar -xzf "${TMP_DIR}/${archive}" -C "$TMP_DIR" gitleaks
+          install -m 0755 "${TMP_DIR}/gitleaks" "${BIN_DIR}/gitleaks"
+        fi
+
+        echo "$BIN_DIR" >> "$GITHUB_PATH"
+
+    - name: Lint GitHub Actions workflows (actionlint + shellcheck)
+      run: actionlint -shellcheck="$(command -v shellcheck)"
+
+    - name: Audit GitHub Actions security (zizmor)
+      run: zizmor --min-severity high --min-confidence high --no-online-audits .github/workflows
+
+    - name: Scan changed commits for secrets (gitleaks)
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PUSH_BEFORE_SHA: ${{ github.event.before }}
+        COMMIT_SHA: ${{ github.sha }}
+      run: |
+        set -euo pipefail
+        zero_sha="0000000000000000000000000000000000000000"
+        if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ] && git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+          if [ -n "$PR_HEAD_SHA" ] && git cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null; then
+            log_opts="${PR_BASE_SHA}..${PR_HEAD_SHA}"
+          else
+            log_opts="${PR_BASE_SHA}..HEAD"
+          fi
+          gitleaks git . --config .gitleaks.toml --log-opts="$log_opts" --redact --exit-code 1
+        elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ] && [ "$PUSH_BEFORE_SHA" != "$zero_sha" ] && git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
+          log_opts="${PUSH_BEFORE_SHA}..${COMMIT_SHA}"
+          gitleaks git . --config .gitleaks.toml --log-opts="$log_opts" --redact --exit-code 1
+        else
+          gitleaks git . --config .gitleaks.toml --redact --exit-code 1
+        fi
+
   test:
     name: Test
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     services:
       postgres:
@@ -45,25 +142,34 @@ jobs:
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v5
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     - name: Set up Go
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version: ${{ env.GO_VERSION }}
         # This workflow owns Go caching explicitly below; avoid restoring the
         # same paths twice through setup-go's default cache.
         cache: false
 
-    - name: Cache Go modules
-      uses: actions/cache@v5
+    - name: Cache Go module cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: |
-          ~/.cache/go-build
-          ~/go/pkg/mod
-        key: ${{ runner.os }}-go-v2-${{ hashFiles('**/go.sum') }}
+        path: ~/go/pkg/mod
+        key: gomod-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}
         restore-keys: |
-          ${{ runner.os }}-go-v2-
+          gomod-${{ runner.os }}-${{ env.GO_VERSION }}-
+
+    - name: Cache Go build cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/go-build
+        key: gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-
 
     - name: Install dependencies
       run: |
@@ -100,27 +206,27 @@ jobs:
       run: |
         # A short run of each target: enough to catch a regression that makes a
         # fuzz target crash immediately, without lengthening CI.
-        set -e
-        for pkg_target in \
-          "./pkg/core FuzzStateJSONRoundTrip" \
-          "./pkg/core FuzzStateMarshalUnmarshal" \
-          "./pkg/core FuzzDeepCopy" \
-          "./pkg/core FuzzGraphRouting" \
-          "./pkg/core FuzzGraphConstruction" \
-          "./pkg/agentspec FuzzManifest" \
-          "./pkg/tools FuzzToolArguments" \
-          "./pkg/tools FuzzPathResolution" \
-          "./pkg/tools FuzzCommandPolicy" \
-          "./pkg/tools FuzzURLPolicy" \
-          "./pkg/server FuzzAPIRequestBodies" \
-          "./pkg/server FuzzAPIPaths" ; do
-          set -- $pkg_target
-          echo "fuzzing $2 in $1"
-          go test -run '^$' -fuzz "^$2$" -fuzztime=20s "$1"
-        done
+        set -euo pipefail
+        while read -r pkg target; do
+          echo "fuzzing ${target} in ${pkg}"
+          go test -run '^$' -fuzz "^${target}$" -fuzztime=20s "${pkg}"
+        done <<'EOF'
+        ./pkg/core FuzzStateJSONRoundTrip
+        ./pkg/core FuzzStateMarshalUnmarshal
+        ./pkg/core FuzzDeepCopy
+        ./pkg/core FuzzGraphRouting
+        ./pkg/core FuzzGraphConstruction
+        ./pkg/agentspec FuzzManifest
+        ./pkg/tools FuzzToolArguments
+        ./pkg/tools FuzzPathResolution
+        ./pkg/tools FuzzCommandPolicy
+        ./pkg/tools FuzzURLPolicy
+        ./pkg/server FuzzAPIRequestBodies
+        ./pkg/server FuzzAPIPaths
+        EOF
 
     - name: Upload coverage to Codecov
-      uses: codecov/codecov-action@v6
+      uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
       with:
         files: ./coverage.out
         flags: unittests
@@ -132,26 +238,36 @@ jobs:
   lint:
     name: Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v5
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     - name: Set up Go
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version: ${{ env.GO_VERSION }}
         cache: false
 
-    - name: Cache Go modules
-      uses: actions/cache@v5
+    - name: Cache Go module cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: |
-          ~/.cache/go-build
-          ~/go/pkg/mod
-        key: ${{ runner.os }}-go-v2-${{ hashFiles('**/go.sum') }}
+        path: ~/go/pkg/mod
+        key: gomod-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}
         restore-keys: |
-          ${{ runner.os }}-go-v2-
+          gomod-${{ runner.os }}-${{ env.GO_VERSION }}-
+
+    - name: Cache Go build cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/go-build
+        key: gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-
 
     - name: Install dependencies
       run: |
@@ -159,7 +275,7 @@ jobs:
         go mod tidy
 
     - name: Run golangci-lint
-      uses: golangci/golangci-lint-action@v9
+      uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
       with:
         version: v2.15.0
         args: --timeout=10m
@@ -167,6 +283,7 @@ jobs:
   security:
     name: Security Scan
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
 
     permissions:
@@ -175,13 +292,32 @@ jobs:
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v5
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     - name: Set up Go
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version: ${{ env.GO_VERSION }}
         cache: false
+
+    - name: Cache Go module cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/go/pkg/mod
+        key: gomod-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}
+        restore-keys: |
+          gomod-${{ runner.os }}-${{ env.GO_VERSION }}-
+
+    - name: Cache Go build cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/go-build
+        key: gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-
 
     - name: Run Gosec Security Scanner
       # Permit pinned scanners to select their required build toolchain.
@@ -201,7 +337,7 @@ jobs:
 
     - name: Upload SARIF file
       if: always()
-      uses: github/codeql-action/upload-sarif@v4
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
       with:
         sarif_file: results.sarif
       continue-on-error: true
@@ -209,26 +345,36 @@ jobs:
   build:
     name: Build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v5
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     - name: Set up Go
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version: ${{ env.GO_VERSION }}
         cache: false
 
-    - name: Cache Go modules
-      uses: actions/cache@v5
+    - name: Cache Go module cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: |
-          ~/.cache/go-build
-          ~/go/pkg/mod
-        key: ${{ runner.os }}-go-v2-${{ hashFiles('**/go.sum') }}
+        path: ~/go/pkg/mod
+        key: gomod-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}
         restore-keys: |
-          ${{ runner.os }}-go-v2-
+          gomod-${{ runner.os }}-${{ env.GO_VERSION }}-
+
+    - name: Cache Go build cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/go-build
+        key: gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-
 
     - name: Install dependencies
       run: |
@@ -245,7 +391,7 @@ jobs:
         go build -o bin/examples/examples ./cmd/examples
 
     - name: Upload build artifacts
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: build-artifacts
         path: bin/
@@ -254,6 +400,7 @@ jobs:
     name: Integration Tests
     runs-on: ubuntu-latest
     needs: [test, lint, build]
+    timeout-minutes: 25
 
     services:
       postgres:
@@ -282,16 +429,35 @@ jobs:
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v5
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     - name: Set up Go
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version: ${{ env.GO_VERSION }}
         cache: false
 
+    - name: Cache Go module cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/go/pkg/mod
+        key: gomod-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}
+        restore-keys: |
+          gomod-${{ runner.os }}-${{ env.GO_VERSION }}-
+
+    - name: Cache Go build cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/go-build
+        key: gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-
+
     - name: Download build artifacts
-      uses: actions/download-artifact@v6
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: build-artifacts
         path: bin/
@@ -322,13 +488,32 @@ jobs:
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v5
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     - name: Set up Go
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version: ${{ env.GO_VERSION }}
         cache: false
+
+    - name: Cache Go module cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/go/pkg/mod
+        key: gomod-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}
+        restore-keys: |
+          gomod-${{ runner.os }}-${{ env.GO_VERSION }}-
+
+    - name: Cache Go build cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/go-build
+        key: gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-
 
     - name: Write disposable multi-agent configuration
       run: |
@@ -399,7 +584,7 @@ jobs:
         set -euo pipefail
         for endpoint in "8080 alpha" "8081 beta"; do
           read -r port agent <<< "$endpoint"
-          for attempt in $(seq 1 20); do
+          for _ in $(seq 1 20); do
             if curl --fail --silent --show-error "http://127.0.0.1:${port}/health" > "health-${agent}.json"; then
               break
             fi
@@ -427,13 +612,32 @@ jobs:
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v5
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     - name: Set up Go
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version: ${{ env.GO_VERSION }}
         cache: false
+
+    - name: Cache Go module cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/go/pkg/mod
+        key: gomod-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}
+        restore-keys: |
+          gomod-${{ runner.os }}-${{ env.GO_VERSION }}-
+
+    - name: Cache Go build cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/go-build
+        key: gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-
 
     - name: Install pinned local Kubernetes runtime
       run: go install github.com/k3d-io/k3d/v5@v5.7.4
@@ -482,7 +686,7 @@ jobs:
         kubectl -n golanggraph-ci port-forward service/golanggraph-multi-agent 18082:80 \
           > "$RUNNER_TEMP/kubernetes-port-forward.log" 2>&1 &
         echo $! > "$RUNNER_TEMP/kubernetes-port-forward.pid"
-        for attempt in $(seq 1 20); do
+        for _ in $(seq 1 20); do
           if curl --fail --silent --show-error http://127.0.0.1:18082/health > health.json; then
             break
           fi

@@ -19,9 +19,12 @@ on:
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   GO_VERSION: '1.27.4'
@@ -30,41 +33,50 @@ jobs:
   build:
     name: Build Documentation
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v5
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0
+        persist-credentials: false
 
     - name: Set up Python
-      uses: actions/setup-python@v6
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: '3.11'
 
     - name: Set up Go
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version: ${{ env.GO_VERSION }}
         cache: false
 
     - name: Cache Python dependencies
-      uses: actions/cache@v5
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/pip
         key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt') }}
         restore-keys: |
           ${{ runner.os }}-pip-
 
-    - name: Cache Go modules
-      uses: actions/cache@v5
+    - name: Cache Go module cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: |
-          ~/.cache/go-build
-          ~/go/pkg/mod
-        key: ${{ runner.os }}-go-v2-${{ hashFiles('**/go.sum') }}
+        path: ~/go/pkg/mod
+        key: gomod-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}
         restore-keys: |
-          ${{ runner.os }}-go-v2-
+          gomod-${{ runner.os }}-${{ env.GO_VERSION }}-
+
+    - name: Cache Go build cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/go-build
+        key: gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-
 
     - name: Install Python dependencies
       run: |
@@ -83,19 +95,21 @@ jobs:
     - name: Generate Go documentation
       run: |
         mkdir -p docs/api
-        echo "# Go Package Documentation" > docs/api/generated.md
-        echo "" >> docs/api/generated.md
-        echo "Auto-generated API documentation for all packages." >> docs/api/generated.md
-        echo "" >> docs/api/generated.md
+        {
+          echo "# Go Package Documentation"
+          echo ""
+          echo "Auto-generated API documentation for all packages."
+          echo ""
 
-        for pkg in $(go list ./pkg/...); do
-          echo "## Package: $pkg" >> docs/api/generated.md
-          echo "" >> docs/api/generated.md
-          echo '```go' >> docs/api/generated.md
-          go doc -all $pkg >> docs/api/generated.md 2>/dev/null || echo "No documentation available"
-          echo '```' >> docs/api/generated.md
-          echo "" >> docs/api/generated.md
-        done
+          while IFS= read -r pkg; do
+            echo "## Package: ${pkg}"
+            echo ""
+            echo '```go'
+            go doc -all "$pkg" 2>/dev/null || echo "No documentation available"
+            echo '```'
+            echo ""
+          done < <(go list ./pkg/...)
+        } > docs/api/generated.md
 
     - name: Build documentation
       run: |
@@ -119,28 +133,28 @@ jobs:
         fi
 
         # Count HTML files
-        HTML_COUNT=$(find site -name "*.html" | wc -l)
-        echo "Generated $HTML_COUNT HTML files"
+        HTML_COUNT=$(find site -name "*.html" | wc -l | tr -d ' ')
+        echo "Generated ${HTML_COUNT} HTML files"
 
-        if [ $HTML_COUNT -eq 0 ]; then
+        if [ "$HTML_COUNT" -eq 0 ]; then
           echo "Error: No HTML files generated"
           exit 1
         fi
 
         # Check for common issues
-        find site -name "*.html" -exec grep -l "404\|Not Found\|Error" {} \; | head -5 | while read file; do
-          echo "Warning: Potential issue in $file"
+        find site -name "*.html" -exec grep -l "404\|Not Found\|Error" {} \; | head -5 | while IFS= read -r file; do
+          echo "Warning: Potential issue in ${file}"
         done
 
     - name: Upload documentation artifacts
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: documentation
         path: site/
         retention-days: 7
 
     - name: Upload documentation coverage
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: documentation-coverage
         path: docs/api/generated.md
@@ -150,6 +164,7 @@ jobs:
     name: Deploy to GitHub Pages
     runs-on: ubuntu-latest
     needs: build
+    timeout-minutes: 10
     # Pages is optional for this repository. Keep documentation builds required,
     # but only deploy after an administrator explicitly enables it as a variable.
     if: github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.DEPLOY_GITHUB_PAGES == 'true'
@@ -165,32 +180,36 @@ jobs:
 
     steps:
     - name: Download documentation artifacts
-      uses: actions/download-artifact@v6
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: documentation
         path: site/
 
     - name: Setup Pages
-      uses: actions/configure-pages@v6
+      uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
     - name: Upload to GitHub Pages
-      uses: actions/upload-pages-artifact@v3
+      uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
       with:
         path: site/
 
     - name: Deploy to GitHub Pages
       id: deployment
-      uses: actions/deploy-pages@v4
+      uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
 
     - name: Summary
+      env:
+        PAGE_URL: ${{ steps.deployment.outputs.page_url }}
       run: |
-        echo "## Documentation Deployed 🚀" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "📚 **Documentation URL:** ${{ steps.deployment.outputs.page_url }}" >> $GITHUB_STEP_SUMMARY
-        echo "🔗 **Direct Link:** [View Documentation](${{ steps.deployment.outputs.page_url }})" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "### What's Included:" >> $GITHUB_STEP_SUMMARY
-        echo "- Getting Started Guide" >> $GITHUB_STEP_SUMMARY
-        echo "- API Reference" >> $GITHUB_STEP_SUMMARY
-        echo "- Examples and Tutorials" >> $GITHUB_STEP_SUMMARY
-        echo "- Architecture Documentation" >> $GITHUB_STEP_SUMMARY
+        {
+          echo "## Documentation Deployed 🚀"
+          echo ""
+          echo "📚 **Documentation URL:** ${PAGE_URL}"
+          echo "🔗 **Direct Link:** [View Documentation](${PAGE_URL})"
+          echo ""
+          echo "### What's Included:"
+          echo "- Getting Started Guide"
+          echo "- API Reference"
+          echo "- Examples and Tutorials"
+          echo "- Architecture Documentation"
+        } >> "$GITHUB_STEP_SUMMARY"
