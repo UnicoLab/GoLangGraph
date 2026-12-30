@@ -439,3 +439,39 @@ func TestAutoServer_LoadAgentsFromDirectoryReportsProblems(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(bad, "broken.yaml"), []byte("{{{"), 0o600))
 	assert.Error(t, as.LoadAgentsFromDirectory(bad))
 }
+
+func TestAutoServer_GenerateChatHTMLEscapesScriptValues(t *testing.T) {
+	as := newAutoServer(t, func(c *AutoServerConfig) {
+		c.BasePath = "/api/'bad'</script>"
+	})
+
+	html := as.generateChatHTML([]map[string]string{
+		{"id": "a1", "name": "Agent 'quoted' </script><script>alert(1)</script>"},
+	})
+	require.NotEmpty(t, html)
+	assert.NotContains(t, html, "</script><script>alert(1)</script>")
+	assert.NotContains(t, html, "fetch('/api/'bad'")
+	assert.NotContains(t, html, "innerHTML")
+	assert.Contains(t, html, "avatarDiv.textContent = avatar;")
+	assert.Contains(t, html, "bubbleDiv.textContent = text;")
+}
+
+func TestServerWebUI_AvoidsDynamicInnerHTMLSinks(t *testing.T) {
+	as := newAutoServer(t, nil)
+
+	debugHTML := as.generateDebugHTML()
+	require.NotEmpty(t, debugHTML)
+	assert.NotContains(t, debugHTML, "innerHTML")
+	assert.Contains(t, debugHTML, "statusEl.replaceChildren(...nodes);")
+
+	srv := NewServer(DefaultServerConfig())
+	req := httptest.NewRequest(http.MethodGet, "/playground", nil)
+	rec := httptest.NewRecorder()
+	srv.handlePlaygroundDashboard(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	playgroundHTML := rec.Body.String()
+	assert.NotContains(t, playgroundHTML, "innerHTML")
+	assert.Contains(t, playgroundHTML, "output.replaceChildren(pre);")
+	assert.Contains(t, playgroundHTML, "agentsDiv.replaceChildren(...nodes);")
+}

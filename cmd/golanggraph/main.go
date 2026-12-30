@@ -1270,7 +1270,7 @@ func writeFileChecked(path, content string) error {
 func projectGoMod(name string) string {
 	return fmt.Sprintf(`module %s
 
-go 1.23.0
+go 1.26.0
 
 require github.com/UnicoLab/GoLangGraph v0.0.0
 
@@ -2195,7 +2195,7 @@ database:
 
 // agentDockerfile is the Dockerfile generated for a normal build.
 const agentDockerfile = `# Production Dockerfile for GoLangGraph Agent
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 
 # Set working directory
 WORKDIR /app
@@ -2221,7 +2221,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
     ./cmd/golanggraph
 
 # Production stage
-FROM alpine:latest
+FROM alpine:3.23@sha256:fd791d74b68913cbb027c6546007b3f0d3bc45125f797758156952bc2d6daf40
 
 # Install ca-certificates for HTTPS requests
 RUN apk --no-cache add ca-certificates tzdata
@@ -2264,7 +2264,7 @@ CMD ["serve", "--host", "0.0.0.0", "--port", "8080"]
 // mounted by the generated Compose or Kubernetes artifact, so it deliberately
 // does not COPY a local configs directory from the build context.
 const multiAgentDockerfile = `# Production Dockerfile for a GoLangGraph multi-agent server
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 
 WORKDIR /app
 RUN apk add --no-cache git ca-certificates tzdata
@@ -2274,7 +2274,7 @@ COPY . .
 ARG VERSION=production
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s -X main.version=${VERSION}" -o golanggraph ./cmd/golanggraph
 
-FROM alpine:3.20.3
+FROM alpine:3.23@sha256:fd791d74b68913cbb027c6546007b3f0d3bc45125f797758156952bc2d6daf40
 RUN apk --no-cache add ca-certificates tzdata && \
     addgroup -g 1001 -S golanggraph && \
     adduser -u 1001 -S golanggraph -G golanggraph
@@ -2289,7 +2289,7 @@ CMD ["serve"]
 
 // distrolessDockerfile is the Dockerfile generated for --distroless builds.
 const distrolessDockerfile = `# Distroless Dockerfile for GoLangGraph Agent
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 
 # Set working directory
 WORKDIR /app

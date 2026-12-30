@@ -7,9 +7,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"html/template"
 	"net/http"
 	"time"
 
@@ -320,7 +322,8 @@ func (as *AutoServer) createAgentStreamHandler(agentID string) http.HandlerFunc 
 
 		result, err := agent.Execute(ctx, input)
 		if err != nil {
-			_, _ = fmt.Fprintf(w, "data: {\"error\": \"%s\"}\n\n", err.Error())
+			errData, _ := json.Marshal(map[string]string{"error": err.Error()})
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", errData)
 			flusher.Flush()
 			return
 		}
@@ -673,10 +676,7 @@ func (as *AutoServer) generateAgentSchema(agentID string, metadata map[string]in
 	return schema
 }
 
-func (as *AutoServer) generateChatHTML(agents []map[string]string) string {
-	agentsJSON, _ := json.Marshal(agents)
-
-	return fmt.Sprintf(`
+var chatHTMLTemplate = template.Must(template.New("chat").Parse(`
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -687,17 +687,17 @@ func (as *AutoServer) generateChatHTML(agents []map[string]string) string {
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #f0f2f5; }
         .chat-container { max-width: 900px; margin: 20px auto; background: white; border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.1); }
-        .header { background: linear-gradient(135deg, #667eea 0%%, #764ba2 100%%); color: white; padding: 20px; border-radius: 12px 12px 0 0; }
+        .header { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 20px; border-radius: 12px 12px 0 0; }
         .agent-selector { display: flex; gap: 10px; margin-top: 15px; }
         .agent-btn { padding: 8px 16px; background: rgba(255,255,255,0.2); border: none; border-radius: 20px; color: white; cursor: pointer; transition: all 0.3s; }
         .agent-btn.active { background: rgba(255,255,255,0.3); }
         .chat-messages { height: 400px; overflow-y: auto; padding: 20px; }
         .message { margin-bottom: 15px; display: flex; align-items: flex-start; gap: 10px; }
         .message.user { flex-direction: row-reverse; }
-        .message-avatar { width: 40px; height: 40px; border-radius: 50%%; display: flex; align-items: center; justify-content: center; color: white; font-weight: bold; font-size: 12px; }
+        .message-avatar { width: 40px; height: 40px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: white; font-weight: bold; font-size: 12px; }
         .message.user .message-avatar { background: #667eea; }
         .message.agent .message-avatar { background: #764ba2; }
-        .message-bubble { max-width: 70%%; padding: 12px 16px; border-radius: 18px; word-wrap: break-word; }
+        .message-bubble { max-width: 70%; padding: 12px 16px; border-radius: 18px; word-wrap: break-word; }
         .message.user .message-bubble { background: #667eea; color: white; }
         .message.agent .message-bubble { background: #e9ecef; color: #333; }
         .input-container { padding: 20px; border-top: 1px solid #e9ecef; }
@@ -732,7 +732,8 @@ func (as *AutoServer) generateChatHTML(agents []map[string]string) string {
     </div>
 
     <script>
-        const agents = %s;
+        const agents = {{.Agents}};
+        const basePath = {{.BasePath}};
         let currentAgent = null;
         let conversationHistory = [];
 
@@ -776,7 +777,7 @@ func (as *AutoServer) generateChatHTML(agents []map[string]string) string {
             input.value = '';
 
             try {
-                const response = await fetch('%s/' + currentAgent, {
+                const response = await fetch(basePath + '/' + encodeURIComponent(currentAgent), {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ message: message })
@@ -814,7 +815,14 @@ func (as *AutoServer) generateChatHTML(agents []map[string]string) string {
             const container = document.getElementById('chatMessages');
             const div = document.createElement('div');
             div.className = 'message ' + type;
-            div.innerHTML = '<div class="message-avatar">' + avatar + '</div><div class="message-bubble">' + text + '</div>';
+            const avatarDiv = document.createElement('div');
+            avatarDiv.className = 'message-avatar';
+            avatarDiv.textContent = avatar;
+            const bubbleDiv = document.createElement('div');
+            bubbleDiv.className = 'message-bubble';
+            bubbleDiv.textContent = text;
+            div.appendChild(avatarDiv);
+            div.appendChild(bubbleDiv);
             container.appendChild(div);
             container.scrollTop = container.scrollHeight;
         }
@@ -830,7 +838,22 @@ func (as *AutoServer) generateChatHTML(agents []map[string]string) string {
         }
     </script>
 </body>
-</html>`, string(agentsJSON), as.config.BasePath)
+</html>`))
+
+func (as *AutoServer) generateChatHTML(agents []map[string]string) string {
+	var buf bytes.Buffer
+	data := struct {
+		Agents   []map[string]string
+		BasePath string
+	}{
+		Agents:   agents,
+		BasePath: as.config.BasePath,
+	}
+	if err := chatHTMLTemplate.Execute(&buf, data); err != nil {
+		as.logger.WithError(err).Error("Failed to render chat HTML template")
+		return ""
+	}
+	return buf.String()
 }
 
 func (as *AutoServer) generatePlaygroundHTML() string {
@@ -965,11 +988,11 @@ func (as *AutoServer) generateDebugHTML() string {
 
     <script>
         function refreshLogs() {
-            document.getElementById('logs').innerHTML += '[' + new Date().toISOString() + '] Debug refresh triggered\n';
+            document.getElementById('logs').textContent += '[' + new Date().toISOString() + '] Debug refresh triggered\n';
         }
 
         function clearLogs() {
-            document.getElementById('logs').innerHTML = '';
+            document.getElementById('logs').textContent = '';
         }
 
         // Update metrics periodically
@@ -979,10 +1002,14 @@ func (as *AutoServer) generateDebugHTML() string {
                 document.getElementById('agent-count').textContent = health.agent_count || 0;
 
                 const agents = await fetch('/agents').then(r => r.json());
-                const statusHTML = agents.agents.map(a =>
-                    '<div class="metric">' + a.id + ': ' + a.status + '</div>'
-                ).join('');
-                document.getElementById('agent-status').innerHTML = statusHTML;
+                const statusEl = document.getElementById('agent-status');
+                const nodes = (agents.agents || []).map(a => {
+                    const div = document.createElement('div');
+                    div.className = 'metric';
+                    div.textContent = a.id + ': ' + a.status;
+                    return div;
+                });
+                statusEl.replaceChildren(...nodes);
             } catch (error) {
                 console.error('Failed to update metrics:', error);
             }
