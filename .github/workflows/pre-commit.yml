@@ -7,55 +7,67 @@ on:
     branches: [ main, develop ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
 
 jobs:
   pre-commit:
     name: Pre-commit Checks
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v5
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0
+        persist-credentials: false
 
     - name: Set up Python
-      uses: actions/setup-python@v6
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: '3.11'
 
     - name: Set up Go
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version: ${{ env.GO_VERSION }}
         cache: false
 
     - name: Cache Python dependencies
-      uses: actions/cache@v5
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/pip
         key: ${{ runner.os }}-pip-${{ hashFiles('**/.pre-commit-config.yaml') }}
         restore-keys: |
           ${{ runner.os }}-pip-
 
-    - name: Cache Go modules
-      uses: actions/cache@v5
+    - name: Cache Go module cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: |
-          ~/.cache/go-build
-          ~/go/pkg/mod
-        key: ${{ runner.os }}-go-v2-${{ hashFiles('**/go.sum') }}
+        path: ~/go/pkg/mod
+        key: gomod-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}
         restore-keys: |
-          ${{ runner.os }}-go-v2-
+          gomod-${{ runner.os }}-${{ env.GO_VERSION }}-
+
+    - name: Cache Go build cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/go-build
+        key: gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-
 
     - name: Cache pre-commit
-      uses: actions/cache@v5
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/pre-commit
         key: ${{ runner.os }}-pre-commit-${{ hashFiles('**/.pre-commit-config.yaml') }}
@@ -81,6 +93,7 @@ jobs:
   security-scan:
     name: Security Scan
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     permissions:
       actions: read
@@ -89,23 +102,32 @@ jobs:
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v5
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     - name: Set up Go
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version: ${{ env.GO_VERSION }}
         cache: false
 
-    - name: Cache Go modules
-      uses: actions/cache@v5
+    - name: Cache Go module cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: |
-          ~/.cache/go-build
-          ~/go/pkg/mod
-        key: ${{ runner.os }}-go-v2-${{ hashFiles('**/go.sum') }}
+        path: ~/go/pkg/mod
+        key: gomod-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}
         restore-keys: |
-          ${{ runner.os }}-go-v2-
+          gomod-${{ runner.os }}-${{ env.GO_VERSION }}-
+
+    - name: Cache Go build cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/go-build
+        key: gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-
 
     - name: Install dependencies
       run: |
@@ -128,14 +150,14 @@ jobs:
 
     - name: Upload Gosec SARIF file
       if: always()
-      uses: github/codeql-action/upload-sarif@v4
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
       with:
         sarif_file: gosec-results.sarif
         category: gosec
       continue-on-error: true
 
     - name: Run Trivy vulnerability scanner
-      uses: aquasecurity/trivy-action@v0.36.0
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
       with:
         scan-type: 'fs'
         scan-ref: '.'
@@ -145,7 +167,7 @@ jobs:
         skip-dirs: 'examples,cmd/examples'
 
     - name: Upload Trivy SARIF file
-      uses: github/codeql-action/upload-sarif@v4
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
       with:
         sarif_file: trivy-results.sarif
         category: trivy
@@ -168,26 +190,36 @@ jobs:
   dependency-check:
     name: Dependency Check
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v5
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     - name: Set up Go
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version: ${{ env.GO_VERSION }}
         cache: false
 
-    - name: Cache Go modules
-      uses: actions/cache@v5
+    - name: Cache Go module cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: |
-          ~/.cache/go-build
-          ~/go/pkg/mod
-        key: ${{ runner.os }}-go-v2-${{ hashFiles('**/go.sum') }}
+        path: ~/go/pkg/mod
+        key: gomod-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}
         restore-keys: |
-          ${{ runner.os }}-go-v2-
+          gomod-${{ runner.os }}-${{ env.GO_VERSION }}-
+
+    - name: Cache Go build cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/go-build
+        key: gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-
 
     - name: Install dependencies
       run: |
@@ -212,26 +244,36 @@ jobs:
   code-quality:
     name: Code Quality
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v5
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
 
     - name: Set up Go
-      uses: actions/setup-go@v6
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version: ${{ env.GO_VERSION }}
         cache: false
 
-    - name: Cache Go modules
-      uses: actions/cache@v5
+    - name: Cache Go module cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: |
-          ~/.cache/go-build
-          ~/go/pkg/mod
-        key: ${{ runner.os }}-go-v2-${{ hashFiles('**/go.sum') }}
+        path: ~/go/pkg/mod
+        key: gomod-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}
         restore-keys: |
-          ${{ runner.os }}-go-v2-
+          gomod-${{ runner.os }}-${{ env.GO_VERSION }}-
+
+    - name: Cache Go build cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/go-build
+        key: gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-
 
     - name: Install dependencies
       run: |
@@ -258,19 +300,21 @@ jobs:
 
     - name: Generate quality report
       run: |
-        echo "## Code Quality Report" > quality-report.md
-        echo "" >> quality-report.md
-        echo "### Cyclomatic Complexity" >> quality-report.md
-        gocyclo -avg ./pkg/... >> quality-report.md || true
-        echo "" >> quality-report.md
-        echo "### Inefficient Assignments" >> quality-report.md
-        ineffassign ./pkg/... >> quality-report.md || true
-        echo "" >> quality-report.md
-        echo "### Misspellings" >> quality-report.md
-        misspell ./pkg/... ./docs/... ./README.md >> quality-report.md || true
+        {
+          echo "## Code Quality Report"
+          echo ""
+          echo "### Cyclomatic Complexity"
+          gocyclo -avg ./pkg/... || true
+          echo ""
+          echo "### Inefficient Assignments"
+          ineffassign ./pkg/... || true
+          echo ""
+          echo "### Misspellings"
+          misspell ./pkg/... ./docs/... ./README.md || true
+        } > quality-report.md
 
     - name: Upload quality report
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: code-quality-report
         path: quality-report.md

@@ -1,0 +1,19 @@
+[extend]
+useDefault = true
+
+# Allowlist entries match exact non-secret line shapes rather than paths so a
+# real credential committed into any file is still reported.
+
+[[allowlists]]
+description = "Yelp detect-secrets SHA-1 hashed_secret baseline metadata entries (.secrets.baseline)."
+regexTarget = "line"
+regexes = [
+  '''^\s*"hashed_secret":\s*"[0-9a-f]{40}",?\s*$''',
+]
+
+[[allowlists]]
+description = "Local Grafana default admin:admin credentials in the localhost-only example monitoring script (examples/10-ideation-agents/go-agents-simple/scripts/test_monitoring.sh)."
+regexTarget = "line"
+regexes = [
+  '''^\s*if curl -s -u admin:admin "http://localhost:3001/api/''',
+]

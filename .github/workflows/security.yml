@@ -1,0 +1,218 @@
+name: Security
+
+on:
+  schedule:
+    - cron: '55 3 * * 1'
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GO_VERSION: '1.27.5'
+
+jobs:
+  secret-scan:
+    name: Secret History (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+
+    - name: Cache gitleaks binary
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/security-tools
+        key: security-tools-${{ runner.os }}-gitleaks-8.30.1
+
+    - name: Install checksum-verified gitleaks
+      env:
+        GITLEAKS_VERSION: '8.30.1'
+        GITLEAKS_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb' # pragma: allowlist secret
+      run: |
+        set -euo pipefail
+        BIN_DIR="$HOME/.cache/security-tools/bin"
+        mkdir -p "$BIN_DIR"
+        if [ ! -x "${BIN_DIR}/gitleaks" ]; then
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --retry 3 --retry-delay 2 -o "${TMP_DIR}/${archive}" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          printf '%s  %s\n' "$GITLEAKS_SHA256" "${TMP_DIR}/${archive}" | sha256sum -c -
+          tar -xzf "${TMP_DIR}/${archive}" -C "$TMP_DIR" gitleaks
+          install -m 0755 "${TMP_DIR}/gitleaks" "${BIN_DIR}/gitleaks"
+        fi
+        echo "$BIN_DIR" >> "$GITHUB_PATH"
+
+    - name: Scan complete Git history
+      run: gitleaks git . --config .gitleaks.toml --redact --report-format sarif --report-path gitleaks.sarif --exit-code 1
+
+    - name: Upload gitleaks SARIF artifact
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: gitleaks-sarif-${{ github.sha }}
+        path: gitleaks.sarif
+        if-no-files-found: warn
+        retention-days: 30
+
+  codeql:
+    name: CodeQL (Go)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: ${{ env.GO_VERSION }}
+        cache: false
+
+    - name: Cache Go module cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/go/pkg/mod
+        key: gomod-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}
+        restore-keys: |
+          gomod-${{ runner.os }}-${{ env.GO_VERSION }}-
+
+    - name: Cache Go build cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/go-build
+        key: gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-
+
+    - name: Initialize CodeQL
+      uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+      with:
+        languages: go
+        queries: security-extended
+
+    - name: Autobuild
+      uses: github/codeql-action/autobuild@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+
+    - name: Perform CodeQL Analysis
+      # Guard Code Scanning SARIF upload behind CODE_SCANNING_ENABLED so this
+      # workflow does not conflict when GitHub CodeQL default setup is enabled.
+      uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+      with:
+        category: /language:go
+        output: codeql-sarif
+        upload: ${{ vars.CODE_SCANNING_ENABLED == 'true' && 'always' || 'never' }}
+        upload-database: ${{ vars.CODE_SCANNING_ENABLED == 'true' }}
+
+    - name: Upload CodeQL SARIF artifact
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: codeql-sarif-go-${{ github.sha }}
+        path: codeql-sarif/
+        if-no-files-found: warn
+        retention-days: 30
+
+  govulncheck:
+    name: Go Vulnerability Scan (govulncheck)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: ${{ env.GO_VERSION }}
+        cache: false
+
+    - name: Cache Go module cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/go/pkg/mod
+        key: gomod-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}
+        restore-keys: |
+          gomod-${{ runner.os }}-${{ env.GO_VERSION }}-
+
+    - name: Cache Go build cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/go-build
+        key: gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-${{ github.sha }}
+        restore-keys: |
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-${{ hashFiles('**/go.sum') }}-
+          gobuild-${{ runner.os }}-${{ env.GO_VERSION }}-
+
+    - name: Run govulncheck
+      env:
+        GOTOOLCHAIN: auto
+      run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 -show verbose ./...
+
+  trivy:
+    name: Filesystem Vulnerability Scan (Trivy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    permissions:
+      contents: read
+      security-events: write
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Run Trivy filesystem scan
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      with:
+        scan-type: 'fs'
+        scan-ref: '.'
+        format: 'sarif'
+        output: 'trivy-results.sarif'
+        severity: 'CRITICAL,HIGH'
+        ignore-unfixed: true
+        exit-code: '1'
+        skip-dirs: 'examples,cmd/examples'
+
+    - name: Upload Trivy SARIF to Code Scanning
+      if: always()
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+      with:
+        sarif_file: trivy-results.sarif
+        category: trivy-scheduled
+      continue-on-error: true
+
+    - name: Upload Trivy SARIF artifact
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: trivy-fs-sarif-${{ github.sha }}
+        path: trivy-results.sarif
+        if-no-files-found: warn
+        retention-days: 30
