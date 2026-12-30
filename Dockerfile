@@ -30,7 +30,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
     ./cmd/golanggraph
 
 # Final stage
-FROM alpine:3.23@sha256:fd791d74b68913cbb027c6546007b3f0d3bc45125f797758156952bc2d6daf40
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 # Install ca-certificates for HTTPS requests and create non-root user
 RUN apk --no-cache add ca-certificates tzdata && \
