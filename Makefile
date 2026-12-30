@@ -201,7 +201,7 @@ docker-logs: ## Show Docker container logs
 .PHONY: lint
 lint: ## Run linter
 	@echo "$(BLUE)Running linter...$(NC)"
-	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run
+	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run
 
 .PHONY: fmt
 fmt: ## Format code

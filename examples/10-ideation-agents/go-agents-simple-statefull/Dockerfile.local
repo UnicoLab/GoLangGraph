@@ -1,14 +1,14 @@
 # GoLangGraph Stateful Ideation Agents - Local Development Dockerfile
 # Optimized for testing and development with all migrated agents
 
-FROM golang:1.23-alpine AS builder
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 
 # Install build dependencies
 RUN apk add --no-cache \
-    git=2.42.1-r0 \
-    ca-certificates=20240226-r0 \
-    gcc=13.2.1_git20231014-r0 \
-    musl-dev=1.2.4_git20230717-r4
+    git \
+    ca-certificates \
+    gcc \
+    musl-dev
 
 WORKDIR /build
 
@@ -29,16 +29,16 @@ RUN CGO_ENABLED=1 GOOS=linux go build \
     .
 
 # Final stage - debug-enabled runtime image
-FROM alpine:3.19
+FROM alpine:3.23@sha256:fd791d74b68913cbb027c6546007b3f0d3bc45125f797758156952bc2d6daf40
 
 # Install runtime dependencies including debugging tools
 RUN apk --no-cache add \
-    ca-certificates=20240226-r0 \
-    curl=8.5.0-r0 \
-    wget=1.21.4-r0 \
-    htop=3.2.2-r1 \
-    net-tools=2.10-r3 \
-    bash=5.2.15-r5 \
+    ca-certificates \
+    curl \
+    wget \
+    htop \
+    net-tools \
+    bash \
     && adduser -D -s /bin/bash appuser
 
 WORKDIR /app

@@ -1681,9 +1681,13 @@ func (s *Server) handlePlaygroundDashboard(w http.ResponseWriter, r *http.Reques
                     body: JSON.stringify({ input: input })
                 });
                 const result = await response.json();
-                output.innerHTML = '<pre>' + JSON.stringify(result, null, 2) + '</pre>';
+                const pre = document.createElement('pre');
+                pre.textContent = JSON.stringify(result, null, 2);
+                output.replaceChildren(pre);
             } catch (error) {
-                output.innerHTML = '<pre>Error: ' + error.message + '</pre>';
+                const pre = document.createElement('pre');
+                pre.textContent = 'Error: ' + error.message;
+                output.replaceChildren(pre);
             }
         }
 
@@ -1693,11 +1697,14 @@ func (s *Server) handlePlaygroundDashboard(w http.ResponseWriter, r *http.Reques
             .then(data => {
                 const agentsDiv = document.getElementById('agents');
                 if (data.agents && data.agents.length > 0) {
-                    agentsDiv.innerHTML = data.agents.map(agent =>
-                        '<div>• ' + agent + '</div>'
-                    ).join('');
+                    const nodes = data.agents.map(agent => {
+                        const div = document.createElement('div');
+                        div.textContent = '• ' + agent;
+                        return div;
+                    });
+                    agentsDiv.replaceChildren(...nodes);
                 } else {
-                    agentsDiv.innerHTML = 'No agents available';
+                    agentsDiv.textContent = 'No agents available';
                 }
             });
     </script>

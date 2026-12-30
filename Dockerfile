@@ -1,5 +1,5 @@
 # Build stage
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 
 # Set working directory
 WORKDIR /app
@@ -30,7 +30,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
     ./cmd/golanggraph
 
 # Final stage
-FROM alpine:3.20.3
+FROM alpine:3.23@sha256:fd791d74b68913cbb027c6546007b3f0d3bc45125f797758156952bc2d6daf40
 
 # Install ca-certificates for HTTPS requests and create non-root user
 RUN apk --no-cache add ca-certificates tzdata && \

@@ -1,6 +1,6 @@
 module github.com/UnicoLab/GoLangGraph/examples/11-agent-packages
 
-go 1.23.0
+go 1.26.0
 
 require (
 	github.com/UnicoLab/GoLangGraph v0.0.0
@@ -20,7 +20,7 @@ require (
 	github.com/pkoukk/tiktoken-go-loader v0.0.2 // indirect
 	github.com/sashabaranov/go-openai v1.40.5 // indirect
 	github.com/sirupsen/logrus v1.9.3 // indirect
-	golang.org/x/sys v0.33.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 )
 
 // Replaces are deliberately in the consumer: dependency replaces are not inherited.

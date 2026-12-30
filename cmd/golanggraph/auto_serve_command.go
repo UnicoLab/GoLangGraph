@@ -648,7 +648,7 @@ func createExampleAgents(out io.Writer, autoServer *server.AutoServer) error {
 // generateDockerfileForProject generates a Dockerfile for the project
 func generateDockerfileForProject(projectPath string) error {
 	dockerfileContent := `# Auto-generated Dockerfile by GoLangGraph
-FROM golang:1.23-alpine AS builder
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 
 WORKDIR /app
 RUN apk add --no-cache git ca-certificates
@@ -657,7 +657,7 @@ COPY . .
 RUN go mod tidy && go mod download
 RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o main .
 
-FROM alpine:latest
+FROM alpine:3.23@sha256:fd791d74b68913cbb027c6546007b3f0d3bc45125f797758156952bc2d6daf40
 RUN apk --no-cache add ca-certificates tzdata
 WORKDIR /root/
 

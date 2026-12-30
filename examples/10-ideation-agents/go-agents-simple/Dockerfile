@@ -1,10 +1,10 @@
 # GoLangGraph Go-Agents-Simple Deployment
 # Build from the project root to include GoLangGraph dependencies
 
-FROM golang:1.23-alpine AS builder
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS builder
 
 # Install build dependencies
-RUN apk add --no-cache git=2.45.2-r0
+RUN apk add --no-cache git
 
 WORKDIR /build
 
@@ -19,10 +19,10 @@ RUN GOWORK=off go mod tidy && GOWORK=off go mod download
 RUN CGO_ENABLED=0 GOOS=linux GOWORK=off go build -o main .
 
 # Final stage - minimal runtime image
-FROM alpine:3.20.2
+FROM alpine:3.23@sha256:fd791d74b68913cbb027c6546007b3f0d3bc45125f797758156952bc2d6daf40
 
 # Install runtime dependencies
-RUN apk --no-cache add ca-certificates=20240705-r0 wget=1.24.5-r0 curl=8.9.0-r0
+RUN apk --no-cache add ca-certificates wget curl
 
 WORKDIR /app
 
